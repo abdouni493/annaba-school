@@ -586,7 +586,32 @@ function buildEmploi(db: Database, teacherId: string, session: ScheduleSession):
       borne.add(`${u.studentId}|${day}`);
       continue;
     }
-    const rec = recordOn(u.studentId, day);
+    /**
+     * UNE PART DOIT RÉPONDRE D'UNE SÉANCE RÉELLEMENT TENUE.
+     *
+     * La ligne `unpaid_teacher` a été écrite le jour d'un pointage. Si ce
+     * pointage a disparu depuis — séance supprimée de la feuille de présence,
+     * ou repassée en ABSENCE ou en ANNULATION —, la part est orpheline :
+     * l'enseignant n'a pas donné cette séance, elle ne lui doit donc rien.
+     *
+     * Sans ce garde-fou, un élève JAMAIS présent et qui n'a RIEN payé
+     * apparaissait quand même sur la paie, part entière à régler, sur la seule
+     * foi d'une ligne que plus aucune présence n'étaie — et comme son mois
+     * n'avait consommé aucune séance, il passait pour « couvert » et la part
+     * devenait réglable au lieu d'être retenue. C'est exactement le cas des
+     * élèves à « 0/4 · 0/0/0 » pour qui l'écran réclamait pourtant une part.
+     *
+     * Une part DÉJÀ réglée reste, elle : l'argent a été versé, et le passé ne
+     * se réécrit pas (même esprit que `teacherDueIsVoid`).
+     */
+    const held = recordsByStudent
+      .get(u.studentId)
+      ?.find((a) => dayKeyOf(a.timestamp) === day && consumesSeance(a));
+    if (!u.paid && !held) {
+      borne.add(`${u.studentId}|${day}`);
+      continue;
+    }
+    const rec = held ?? recordOn(u.studentId, day);
     const idx =
       (rec ? monthOfRecord.get(rec.id) : undefined) ?? currentIndexOf.get(u.studentId) ?? 0;
     const student = db.students.find((s) => s.id === u.studentId);
