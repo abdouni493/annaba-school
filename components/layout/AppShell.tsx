@@ -11,6 +11,7 @@ import { useSidebar } from "@/lib/store/ui";
 import { useData } from "@/lib/store/data";
 import { landingRoute, roleHome } from "@/lib/nav";
 import { useAccessRights } from "@/lib/usePermissions";
+import { initPerfTrace, markRoute, markRouteUsable } from "@/lib/perf/trace";
 
 import { GlobalRFIDListener } from "@/components/controls/GlobalRFIDListener";
 
@@ -34,6 +35,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (hydrated && !user) router.replace("/login");
   }, [hydrated, user, router]);
+
+  // Traçage de performance — strictement no-op tant qu'il n'est pas activé
+  // (localStorage « altech-perf » ou ?perf=1). Mesure clic→premier rendu et
+  // requêtes/jetons, sans aucune donnée sensible. Voir lib/perf/trace.ts.
+  useEffect(() => { initPerfTrace(); }, []);
+  useEffect(() => { markRoute(pathname); }, [pathname]);
+  useEffect(() => {
+    if (loaded && loadStatus === "success") markRouteUsable(pathname);
+  }, [pathname, loaded, loadStatus]);
 
   /**
    * L'ATTERRISSAGE D'UN TRAVAILLEUR DONT LE TABLEAU DE BORD N'EST PAS OUVERT.

@@ -239,6 +239,18 @@ function RegistrationFeeModal({
   );
 }
 
+/**
+ * RENDRE LA LISTE PAR LOTS, PAS D'UN SEUL COUP.
+ *
+ * Peindre des milliers de cartes d'élèves en une passe gelait l'écran : sur une
+ * école de 5 000 inscrits, la première ouverture et CHAQUE frappe de recherche
+ * re-rendaient toutes les cartes (mesuré à ~7 s à l'ouverture, ~2,4 s par
+ * frappe). On n'affiche donc qu'un lot de cartes à la fois ; la recherche, les
+ * filtres et les totaux portent toujours sur TOUS les élèves — rien n'est caché,
+ * « Afficher plus » agrandit simplement la fenêtre.
+ */
+const STUDENT_WINDOW = 48;
+
 export function StudentsPage() {
   const db = useData();
   // Keystrokes, filters and modal state do not change the financial snapshot.
@@ -281,6 +293,10 @@ export function StudentsPage() {
   // Search & Filtering
   const [searchQuery, setSearchQuery] = useState("");
   const [filterType, setFilterType] = useState<"all" | "debt" | "paid" | "free" | "soon">("all");
+  // Combien de cartes sont peintes. Repart du premier lot dès que la recherche
+  // ou le filtre change (remis à zéro sur place, voir les gestionnaires plus bas)
+  // — sinon une recherche large resterait repliée.
+  const [visibleCount, setVisibleCount] = useState(STUDENT_WINDOW);
 
   // Modals
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -1690,7 +1706,11 @@ export function StudentsPage() {
     { value: "paid", label: "À jour", count: students.length - debtStudents.length, tone: "success" },
     { value: "free", label: "Cas spéciaux", count: freeCount, tone: "primary" },
   ];
+  // Le filtrage est bon marché (une seule passe sur les élèves, test O(1) par
+  // élève). Le coût qui gelait l'écran était le RENDU de milliers de cartes :
+  // on ne peint donc que la fenêtre courante.
   const shownStudents = getFilteredStudents();
+  const windowedStudents = shownStudents.slice(0, visibleCount);
 
   return (
     <div>
@@ -1783,7 +1803,7 @@ export function StudentsPage() {
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
           <Input
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => { setSearchQuery(e.target.value); setVisibleCount(STUDENT_WINDOW); }}
             placeholder="N° d'inscription (00001), nom, téléphone ou email…"
             className="border-transparent bg-canvas pl-9"
           />
@@ -1794,7 +1814,7 @@ export function StudentsPage() {
             return (
               <button
                 key={f.value}
-                onClick={() => setFilterType(f.value)}
+                onClick={() => { setFilterType(f.value); setVisibleCount(STUDENT_WINDOW); }}
                 className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
                   on ? "bg-surface text-ink shadow-sm" : "text-muted hover:text-ink"
                 }`}
@@ -1968,7 +1988,7 @@ export function StudentsPage() {
         </div>
       )}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {shownStudents.map((stu) => {
+        {windowedStudents.map((stu) => {
           const isOverlaid = overlayStudentId === stu.id;
           const debt = debtFor(stu);
           /** ses frais hors scolarité, avances de l'école comprises */
@@ -2324,6 +2344,24 @@ export function StudentsPage() {
           );
         })}
       </div>
+
+      {/* « Afficher plus » : la liste est peinte par lots. Le total reste visible
+          pour qu'on sache qu'aucun élève n'est caché. */}
+      {shownStudents.length > visibleCount && (
+        <div className="mt-5 flex flex-col items-center gap-2">
+          <p className="text-xs text-muted">
+            {Math.min(visibleCount, shownStudents.length)} sur {shownStudents.length} élèves affichés
+          </p>
+          <button
+            type="button"
+            aria-label="Afficher plus d'élèves"
+            onClick={() => setVisibleCount((n) => n + STUDENT_WINDOW)}
+            className="rounded-xl border border-line bg-surface px-4 py-2 text-sm font-semibold text-ink transition-colors hover:bg-primary-50"
+          >
+            Afficher plus
+          </button>
+        </div>
+      )}
 
       {/* Edit Modal */}
       {/* Details Modal with subdivisions */}
