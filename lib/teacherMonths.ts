@@ -499,6 +499,26 @@ function buildEmploi(db: Database, teacherId: string, session: ScheduleSession):
    * L'argent versé sur un mois couvre ses séances DANS L'ORDRE où elles ont été
    * tenues — payer deux séances sur quatre libère les deux premières, et laisse
    * les deux suivantes en attente.
+   *
+   * ET LA BOURSE EST CELLE DE L'EMPLOI DU TEMPS, PAS CELLE D'UN MOIS.
+   *
+   * Elle se remplissait mois par mois, du seul crédit que la réception avait
+   * FILÉ SUR CE MOIS-LÀ. Or le mois d'un versement est une case que l'on
+   * choisit au guichet, tandis que le mois d'une séance est celui que le
+   * calendrier du groupe lui donne : les deux divergent dès qu'un élève règle
+   * d'avance, règle en retard, entre en cours de route, ou que la réception
+   * poste le versement sur le mois suivant. La bourse se trouvait alors vide au
+   * moment de couvrir la séance, le drapeau `short` se levait — et il ne
+   * retombe JAMAIS : toutes les séances suivantes restaient retenues, y compris
+   * celles que l'argent arrivé « trop tard » payait pourtant. L'élève
+   * s'affichait à jour au guichet, et la part de son enseignant n'apparaissait
+   * ni sur l'écran de paie ni sur la fiche imprimée.
+   *
+   * La bourse porte donc TOUT ce que l'élève a versé sur cet emploi du temps,
+   * et les séances la vident dans l'ordre. C'est exactement le solde que le
+   * guichet affiche (`soldFor` = crédité − consommé) : les deux écrans ne
+   * peuvent plus se contredire, quel que soit le mois sur lequel le versement a
+   * été posé. Ce qu'il doit ENCORE reste retenu, séance par séance, comme avant.
    */
   const paidRecords = new Set<string>();
   /** `studentId|index` des mois entièrement couverts — pour les parts dont la
@@ -520,12 +540,11 @@ function buildEmploi(db: Database, teacherId: string, session: ScheduleSession):
     // qu'on crédite et se vide des séances qu'il tient. Ce qui reste passe au
     // mois suivant — c'est exactement ce que la feuille de présence promet
     // quand elle dit que le trop-versé « paiera ses prochaines séances ».
-    let purse = 0;
+    let purse = cycles.reduce((t, c) => money(t + (c.credited ?? 0)), 0);
     // Dès qu'une séance n'est plus couverte, celles d'après ne le sont pas non
     // plus : l'argent paie les séances dans l'ordre où elles ont été tenues.
     let short = false;
     for (let idx = 0; idx <= Math.max(lastMonth, cycles.length - 1, 0); idx++) {
-      purse = money(purse + (cycles[idx]?.credited ?? 0));
       for (const rec of byMonth.get(idx) ?? []) {
         // Ce que la séance coûte VRAIMENT à l'élève — une séance suivie mais
         // enregistrée sans prix est reprise au tarif du jour, exactement comme

@@ -1428,6 +1428,35 @@ function rowsForStudent<T extends { studentId: string }>(rows: T[], studentId: s
   return (index.get(studentId) ?? []) as T[];
 }
 
+/**
+ * CE QU'UN VERSEMENT A VRAIMENT CRÉDITÉ SUR L'EMPLOI DU TEMPS.
+ *
+ * Un achat porte deux chiffres : `amountPaid`, ce que la famille a tendu AU
+ * GUICHET CE JOUR-LÀ, et `rest`, ce qu'elle devait encore. L'invariant de la
+ * ligne est `amountPaid + rest = netTotal`.
+ *
+ * Mais une dette ne se solde JAMAIS en réécrivant `amountPaid` : tous les
+ * chemins qui l'éteignent (« Règlement de dette », « Règlement dette M3 »,
+ * l'avance de la caisse de l'école, la conversion d'un tarif) se contentent de
+ * ramener `rest` à zéro et d'écrire un reçu à part — un reçu SANS emploi du
+ * temps ni mois, puisqu'il solde la fiche entière.
+ *
+ * La ligne d'origine restait donc à « 0 DA versé » alors que la famille ne
+ * devait plus rien : l'élève s'affichait à jour au guichet, et la part de son
+ * enseignant restait RETENUE pour l'éternité — introuvable sur l'écran de paie
+ * comme sur la fiche imprimée. C'est le cas d'« اسلام خويدمية ».
+ *
+ * Un versement crédite donc ce que la ligne a cessé de réclamer : le plus grand
+ * de ce qui a été tendu et de ce que le prix net ne doit plus. Lire le crédit
+ * ici, et nulle part ailleurs, fait que le même oubli ne peut plus revenir : le
+ * jour où un nouveau chemin solde une dette, le crédit suit tout seul.
+ */
+export function paymentCredit(pay: Payment): number {
+  const handed = positiveMoney(pay.amountPaid || 0);
+  const covered = positiveMoney(positiveMoney(pay.netTotal || 0) - positiveMoney(pay.rest || 0));
+  return Math.max(handed, covered);
+}
+
 function paymentsOf(db: Database, studentId: string, subscriptionId: string): Payment[] {
   let index = paymentIndex.get(db.payments);
   if (!index) {
@@ -1654,7 +1683,7 @@ export function enrollmentCycles(
   const credits: Record<string, number> = {};
   for (const p of paymentsOf(db, studentId, subscriptionId)) {
     const code = p.monthCode || "M1";
-    credits[code] = (credits[code] ?? 0) + p.amountPaid;
+    credits[code] = (credits[code] ?? 0) + paymentCredit(p);
   }
 
   // Chaque ligne tombe dans le mois DU GROUPE où sa séance a été tenue (voir
@@ -1879,7 +1908,7 @@ export function soldFor(db: Database, studentId: string, subscriptionId: string)
   }
   let credited = 0;
   for (const pay of paymentsOf(db, studentId, subscriptionId)) {
-    credited += positiveMoney(pay.amountPaid || 0);
+    credited += paymentCredit(pay);
   }
   return money(credited - consumed);
 }
