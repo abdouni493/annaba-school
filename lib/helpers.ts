@@ -2910,21 +2910,41 @@ export function cycleSlotGrid(
   // A month that ran before he was registered holds nothing of his.
   if (idx < enrollmentStart(db, studentId, subscriptionId).monthIndex) return grid;
   const days = groupSeanceDays(db, sub.sessionId);
+  const from = idx * size;
+  const to = (idx + 1) * size;
+
+  // Deux lignes le même jour : celle qui compte l'emporte sur l'annulée.
+  const byDay = new Map<string, AttendanceRecord>();
   for (const rec of sessionAttendance(db, studentId, sub.sessionId)) {
-    // UNE LIGNE N'EST JAMAIS ESCAMOTÉE DE LA FEUILLE.
-    //
-    // Le jour d'une séance ANNULÉE (ou d'un rattrapage hors calendrier) n'est
-    // pas une séance du groupe : `indexOf` rendait -1 et la ligne disparaissait
-    // du mois — l'appel fait les semaines passées ne s'affichait plus. Elle
-    // prend désormais la place qui suit les séances tenues avant elle, tant
-    // qu'aucune vraie séance ne l'occupe.
     const day = dayKeyOf(rec.timestamp);
+    const kept = byDay.get(day);
+    if (!kept || (consumesSeance(rec) && !consumesSeance(kept))) byDay.set(day, rec);
+  }
+  const ordered = [...byDay.entries()].sort(([a], [b]) => a.localeCompare(b));
+
+  // 1) Les séances TENUES par le groupe occupent leur propre case.
+  const loose: [string, AttendanceRecord][] = [];
+  for (const [day, rec] of ordered) {
     const held = days.indexOf(day);
-    const at = held >= 0 ? held : days.filter((d) => d < day).length;
-    if (at < idx * size || at >= (idx + 1) * size) continue;
-    const slot = at - idx * size;
-    // Deux lignes le même jour : celle qui compte l'emporte sur l'annulée.
-    if (!grid[slot] || (consumesSeance(rec) && !consumesSeance(grid[slot]!))) grid[slot] = rec;
+    if (held < 0) {
+      loose.push([day, rec]);
+      continue;
+    }
+    if (held >= from && held < to) grid[held - from] = rec;
+  }
+
+  // 2) UNE LIGNE N'EST JAMAIS ESCAMOTÉE DE LA FEUILLE.
+  //
+  // Le jour d'une séance ANNULÉE (ou d'un rattrapage hors calendrier) n'est
+  // pas une séance du groupe : elle prend la place qui suit les séances tenues
+  // avant elle. Plusieurs annulées D'AFFILÉE tombaient toutes sur cette même
+  // case : seule la première s'affichait et la seconde semblait refusée. Chaque
+  // ligne prend désormais la PREMIÈRE case libre à partir de là.
+  for (const [day, rec] of loose) {
+    let at = days.filter((d) => d < day).length;
+    if (at < from) continue;
+    while (at < to && grid[at - from]) at += 1;
+    if (at < to) grid[at - from] = rec;
   }
   return grid;
 }
