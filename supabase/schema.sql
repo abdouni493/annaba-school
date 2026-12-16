@@ -1,6 +1,6 @@
 -- =============================================================================
 --  ALTECH SCHOOL — schéma complet (Supabase / PostgreSQL)
---  Projet : https://jehpfbupmhbnbbkzhiwr.supabase.co
+--  Projet : https://nxbdvyfmtksknbvfcfdk.supabase.co
 --
 --  À exécuter TEL QUEL dans le SQL Editor de Supabase (une seule fois).
 --  Le script est idempotent : il peut être relancé sans casser les données.

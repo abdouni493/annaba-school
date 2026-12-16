@@ -86,7 +86,7 @@ export const fr = {
     backToLogin: "Retour à la connexion",
     invalidCredentials: "Identifiants invalides",
     databaseNotReady:
-      "Base de données non initialisée. Exécutez supabase/schema.sql dans le SQL Editor de Supabase.",
+      "Base de données non initialisée. Exécutez supabase/setup-complet-nouveau-projet.sql dans le SQL Editor de Supabase.",
     or: "ou",
   },
   field: {
