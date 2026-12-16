@@ -16,14 +16,14 @@ import { buildSeed } from "./fixtures/seed";
  *   • « Afficher plus » agrandit la fenêtre, en LECTURE SEULE (aucune écriture,
  *     aucune suppression dans le magasin — donc rien n'est renvoyé à Supabase).
  */
-const WINDOW = 48; // doit refléter STUDENT_WINDOW dans StudentsPage.tsx
+const WINDOW = 100; // doit refléter STUDENT_WINDOW dans StudentsPage.tsx
 
 it("peint la liste d'élèves par lots sans toucher au magasin ni cacher le total", async () => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
   const db = buildSeed();
   const base = db.students[0];
-  db.students = Array.from({ length: 120 }, (_, i) => ({
+  db.students = Array.from({ length: 250 }, (_, i) => ({
     ...base,
     id: `w-${String(i).padStart(3, "0")}`,
     firstName: `Prenom${i}`,
@@ -63,7 +63,7 @@ it("peint la liste d'élèves par lots sans toucher au magasin ni cacher le tota
     expect(cards()).toHaveLength(WINDOW);
 
     // 2. Le TOTAL reste visible (la puce « Tous » compte les 120 élèves).
-    expect(host.textContent!.replace(/\s+/g, " ")).toContain("120");
+    expect(host.textContent!.replace(/\s+/g, " ")).toContain("250");
 
     // 3. « Afficher plus » est proposé tant qu'il reste des élèves hors de la fenêtre.
     const more = host.querySelector('button[aria-label="Afficher plus d\'élèves"]') as HTMLButtonElement;

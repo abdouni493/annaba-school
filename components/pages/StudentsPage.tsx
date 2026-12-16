@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { useState, useEffect } from "react";
+import { LoadMoreSentinel } from "@/components/ui/LoadMoreSentinel";
 import { useData, uid } from "@/lib/store/data";
 import { studentCardSummaries } from "@/lib/studentCardSummary";
 import { deleteRoleUser } from "@/lib/accounts/users";
@@ -35,6 +36,7 @@ import {
   GraduationCap,
   Phone,
   ChevronRight,
+  ChevronDown,
   X,
 } from "lucide-react";
 import type {
@@ -249,7 +251,7 @@ function RegistrationFeeModal({
  * filtres et les totaux portent toujours sur TOUS les élèves — rien n'est caché,
  * « Afficher plus » agrandit simplement la fenêtre.
  */
-const STUDENT_WINDOW = 48;
+const STUDENT_WINDOW = 100;
 
 export function StudentsPage() {
   const db = useData();
@@ -297,6 +299,7 @@ export function StudentsPage() {
   // ou le filtre change (remis à zéro sur place, voir les gestionnaires plus bas)
   // — sinon une recherche large resterait repliée.
   const [visibleCount, setVisibleCount] = useState(STUDENT_WINDOW);
+  const [openAlerts, setOpenAlerts] = useState<{ advances: boolean; expiry: boolean }>({ advances: false, expiry: false });
 
   // Modals
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -1858,14 +1861,26 @@ export function StudentsPage() {
                   <AlertTriangle className="h-5 w-5" />
                 </div>
                 <div className="flex-1 min-w-0">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold text-ink">
+                  <button
+                    type="button"
+                    aria-expanded={openAlerts.advances}
+                    onClick={() => setOpenAlerts((o) => ({ ...o, advances: !o.advances }))}
+                    className="flex w-full flex-wrap items-center justify-between gap-2 text-left"
+                  >
+                    <h3 className="flex items-center gap-1.5 text-sm font-bold text-ink">
+                      <ChevronDown className={`h-4 w-4 transition-transform ${openAlerts.advances ? "rotate-180" : ""}`} />
                       Dettes avancées par l&apos;école ({advances.length})
                     </h3>
-                    <Badge tone="danger" className="font-mono text-[11px]">
-                      {formatDA(total)} à récupérer
-                    </Badge>
-                  </div>
+                    <span className="flex items-center gap-2">
+                      <Badge tone="danger" className="font-mono text-[11px]">
+                        {formatDA(total)} à récupérer
+                      </Badge>
+                      <span className="text-[10px] font-semibold text-muted">
+                        {openAlerts.advances ? "Masquer" : "Voir tout"}
+                      </span>
+                    </span>
+                  </button>
+                  {openAlerts.advances && (<>
                   <p className="mt-0.5 text-xs text-muted">
                     L&apos;école a réglé à la place de ces familles pour ne pas faire attendre
                     l&apos;enseignant. Cet argent est sorti de la caisse sans jamais y entrer : il
@@ -1919,6 +1934,7 @@ export function StudentsPage() {
                       </div>
                     ))}
                   </div>
+                  </>)}
                 </div>
               </div>
             </CardBody>
@@ -1944,7 +1960,21 @@ export function StudentsPage() {
                   <AlertTriangle className="h-5 w-5" />
                 </div>
                 <div className="flex-1">
-                  <h3 className="text-sm font-bold text-ink">Alertes d&apos;expiration des formations</h3>
+                  <button
+                    type="button"
+                    aria-expanded={openAlerts.expiry}
+                    onClick={() => setOpenAlerts((o) => ({ ...o, expiry: !o.expiry }))}
+                    className="flex w-full flex-wrap items-center justify-between gap-2 text-left"
+                  >
+                    <h3 className="flex items-center gap-1.5 text-sm font-bold text-ink">
+                      <ChevronDown className={`h-4 w-4 transition-transform ${openAlerts.expiry ? "rotate-180" : ""}`} />
+                      Alertes d&apos;expiration des formations ({alerts.length})
+                    </h3>
+                    <span className="text-[10px] font-semibold text-muted">
+                      {openAlerts.expiry ? "Masquer" : "Voir tout"}
+                    </span>
+                  </button>
+                  {openAlerts.expiry && (<>
                   <p className="mt-0.5 text-xs text-muted">
                     Formations expirées ou qui expirent dans les {EXPIRY_WARNING_DAYS} prochains jours.
                   </p>
@@ -1970,6 +2000,7 @@ export function StudentsPage() {
                       </div>
                     ))}
                   </div>
+                  </>)}
                 </div>
               </div>
             </CardBody>
@@ -2347,21 +2378,12 @@ export function StudentsPage() {
 
       {/* « Afficher plus » : la liste est peinte par lots. Le total reste visible
           pour qu'on sache qu'aucun élève n'est caché. */}
-      {shownStudents.length > visibleCount && (
-        <div className="mt-5 flex flex-col items-center gap-2">
-          <p className="text-xs text-muted">
-            {Math.min(visibleCount, shownStudents.length)} sur {shownStudents.length} élèves affichés
-          </p>
-          <button
-            type="button"
-            aria-label="Afficher plus d'élèves"
-            onClick={() => setVisibleCount((n) => n + STUDENT_WINDOW)}
-            className="rounded-xl border border-line bg-surface px-4 py-2 text-sm font-semibold text-ink transition-colors hover:bg-primary-50"
-          >
-            Afficher plus
-          </button>
-        </div>
-      )}
+      <LoadMoreSentinel
+        shown={Math.min(visibleCount, shownStudents.length)}
+        total={shownStudents.length}
+        label="élèves"
+        onVisible={() => setVisibleCount((n) => n + STUDENT_WINDOW)}
+      />
 
       {/* Edit Modal */}
       {/* Details Modal with subdivisions */}

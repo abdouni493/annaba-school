@@ -1,6 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { LoadMoreSentinel } from "@/components/ui/LoadMoreSentinel";
+
+const TEACHER_WINDOW = 100;
 import { useData, uid } from "@/lib/store/data";
 import {
   accountIdForEntity,
@@ -249,6 +252,7 @@ export function TeachersPage() {
   // ---- List search / filters ------------------------------------------------
   const [teacherSearch, setTeacherSearch] = useState("");
   const [teacherKind, setTeacherKind] = useState<"all" | "staff" | "passager">("all");
+  const [teacherVisible, setTeacherVisible] = useState(TEACHER_WINDOW);
 
   // ---- Règlement (écran « mois par mois ») et lecture des mois -------------
   const [isTimingPayOpen, setIsTimingPayOpen] = useState(false);
@@ -317,6 +321,15 @@ export function TeachersPage() {
       return (rank.get(b.id) ?? 0) - (rank.get(a.id) ?? 0);
     });
   }, [teachers]);
+  const shownTeachers = useMemo(() => {
+    const q = teacherSearch.trim().toLowerCase();
+    return orderedTeachers.filter((t) => {
+      if (teacherKind === "staff" && t.isPassager) return false;
+      if (teacherKind === "passager" && !t.isPassager) return false;
+      if (!q) return true;
+      return `${t.firstName} ${t.lastName} ${t.phone} ${t.email}`.toLowerCase().includes(q);
+    });
+  }, [orderedTeachers, teacherSearch, teacherKind]);
 
   // Helpers
   const getTeacherAcomptes = (tid: string) => {
@@ -962,7 +975,7 @@ export function TeachersPage() {
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted" />
           <Input
             value={teacherSearch}
-            onChange={(e) => setTeacherSearch(e.target.value)}
+            onChange={(e) => { setTeacherSearch(e.target.value); setTeacherVisible(TEACHER_WINDOW); }}
             placeholder="Rechercher un enseignant (nom, téléphone, email)..."
             className="pl-9"
           />
@@ -975,7 +988,7 @@ export function TeachersPage() {
           ] as const).map((k) => (
             <button
               key={k.key}
-              onClick={() => setTeacherKind(k.key)}
+              onClick={() => { setTeacherKind(k.key); setTeacherVisible(TEACHER_WINDOW); }}
               className={`px-3 py-1.5 rounded-lg text-[10px] font-bold transition-all ${
                 teacherKind === k.key ? "bg-primary text-white shadow-sm" : "bg-canvas text-muted hover:text-ink"
               }`}
@@ -986,17 +999,10 @@ export function TeachersPage() {
         </div>
       </div>
 
-      {/* Grid of teachers */}
+      {/* Grid of teachers (painted in batches, more load on scroll) */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {orderedTeachers
-          .filter((t) => {
-            if (teacherKind === "staff" && t.isPassager) return false;
-            if (teacherKind === "passager" && !t.isPassager) return false;
-            if (!teacherSearch.trim()) return true;
-            return `${t.firstName} ${t.lastName} ${t.phone} ${t.email}`
-              .toLowerCase()
-              .includes(teacherSearch.toLowerCase());
-          })
+        {shownTeachers
+          .slice(0, teacherVisible)
           .map((t) => {
           const pay = payroll.get(t.id) ?? {
             payable: 0,
@@ -1241,6 +1247,12 @@ export function TeachersPage() {
           );
         })}
       </div>
+      <LoadMoreSentinel
+        shown={Math.min(teacherVisible, shownTeachers.length)}
+        total={shownTeachers.length}
+        label="enseignants"
+        onVisible={() => setTeacherVisible((n) => n + TEACHER_WINDOW)}
+      />
 
       {/* Creation Modal */}
       <Modal open={isCreateOpen} onClose={() => setIsCreateOpen(false)} title="Créer un enseignant" wide>
