@@ -34,7 +34,14 @@ import type {
   Subscription,
   UnpaidTeacherSession,
 } from "@/lib/types";
+import type { StudentDebtSummary } from "@/lib/helpers";
 import {
+  attendanceOfSession,
+  rowById,
+  studentEnrollmentFor,
+  studentsOfSubscription,
+  subscriptionOfSession,
+  teacherDuesOfSession,
   consumesSeance,
   currentCycleCode,
   cycleCredits,
@@ -316,9 +323,9 @@ function rosterOf(
 ): Student[] {
   const ids = new Set<string>();
   if (sub) {
-    for (const st of db.students) if (st.subscriptionIds.includes(sub.id)) ids.add(st.id);
+    for (const st of studentsOfSubscription(db, sub.id)) ids.add(st.id);
   }
-  for (const a of db.attendance) if (a.sessionId === session.id) ids.add(a.studentId);
+  for (const a of attendanceOfSession(db, session.id)) ids.add(a.studentId);
   return db.students
     .filter((st) => ids.has(st.id))
     .filter((st) => !isSchoolOnlySub(st, sub?.id, teacherId))
@@ -385,11 +392,59 @@ function emptyMonthStudent(
  * précisément parce qu'une suppression archive au lieu d'effacer que ces mois-là
  * restent réglables, avec le nom du module et du groupe sous les yeux.
  */
-export function teacherEmplois(db: Database, teacherId: string): TeacherEmploi[] {
+export function teacherEmplois(
+  db: Database,
+  teacherId: string,
+  /** à partager entre plusieurs enseignants lus sur la MÊME base (voir `payrollMemo`) */
+  memo: PayrollMemo = payrollMemo(db),
+): TeacherEmploi[] {
   return db.sessions
     .filter((s) => s.teacherId === teacherId)
-    .map((session) => buildEmploi(db, teacherId, session))
+    .map((session) => buildEmploi(db, teacherId, session, memo))
     .sort((a, b) => b.payable - a.payable || a.title.localeCompare(b.title));
+}
+
+/**
+ * CE QU'UN CALCUL DE PAIE RELIT POUR CHAQUE ÉLÈVE — une seule fois par élève.
+ *
+ * La dette d'un élève (`studentDebtSummary`, `studentHasDebt`) était recalculée
+ * pour chaque mois de chaque emploi du temps où il figure : la même réponse,
+ * des dizaines de fois, et c'était l'essentiel du temps d'ouverture de l'écran
+ * des enseignants. Elle ne dépend que de la base lue : un calcul la retient
+ * donc le temps de son passage, et l'écran des enseignants partage la même
+ * mémoire entre toutes les cartes de la grille.
+ *
+ * Elle est liée à UNE base : présentée avec une autre, elle est ignorée — une
+ * réponse retenue ne peut donc jamais survivre à un changement de données.
+ */
+export interface PayrollMemo {
+  db: Database;
+  debt: Map<string, StudentDebtSummary>;
+  hasDebt: Map<string, boolean>;
+}
+
+export function payrollMemo(db: Database): PayrollMemo {
+  return { db, debt: new Map(), hasDebt: new Map() };
+}
+
+function memoDebtSummary(db: Database, memo: PayrollMemo, studentId: string): StudentDebtSummary {
+  if (memo.db !== db) return studentDebtSummary(db, studentId);
+  let summary = memo.debt.get(studentId);
+  if (!summary) {
+    summary = studentDebtSummary(db, studentId);
+    memo.debt.set(studentId, summary);
+  }
+  return summary;
+}
+
+function memoHasDebt(db: Database, memo: PayrollMemo, studentId: string): boolean {
+  if (memo.db !== db) return studentHasDebt(db, studentId);
+  let has = memo.hasDebt.get(studentId);
+  if (has === undefined) {
+    has = studentHasDebt(db, studentId);
+    memo.hasDebt.set(studentId, has);
+  }
+  return has;
 }
 
 /**
@@ -431,8 +486,13 @@ export function teacherDueRows(db: Database, teacherId: string): UnpaidTeacherSe
   return rows;
 }
 
-function buildEmploi(db: Database, teacherId: string, session: ScheduleSession): TeacherEmploi {
-  const sub = db.subscriptions.find((s) => s.sessionId === session.id);
+function buildEmploi(
+  db: Database,
+  teacherId: string,
+  session: ScheduleSession,
+  memo: PayrollMemo,
+): TeacherEmploi {
+  const sub = subscriptionOfSession(db, session.id);
   const size = cycleSizeOf(sub);
   const perSeance = teacherPerSeanceOf(sub);
   // Le prix d'une séance se déduit du mois, jamais d'une colonne parallèle.
@@ -441,8 +501,7 @@ function buildEmploi(db: Database, teacherId: string, session: ScheduleSession):
 
   // ---- le mois de chaque présence, élève par élève -------------------------
   const recordsByStudent = new Map<string, AttendanceRecord[]>();
-  for (const a of db.attendance) {
-    if (a.sessionId !== session.id) continue;
+  for (const a of attendanceOfSession(db, session.id)) {
     const list = recordsByStudent.get(a.studentId);
     if (list) list.push(a);
     else recordsByStudent.set(a.studentId, [a]);
@@ -566,13 +625,34 @@ function buildEmploi(db: Database, teacherId: string, session: ScheduleSession):
   /** La part de cette séance est-elle retenue ? */
   const isWithheld = (studentId: string, rec: AttendanceRecord | undefined, idx: number) => {
     // Un élève supprimé ne retient plus rien : il n'y a plus de dette à réclamer.
-    if (!db.students.some((s) => s.id === studentId)) return false;
+    if (!rowById(db.students, studentId)) return false;
     return rec ? !paidRecords.has(rec.id) : !paidMonths.has(`${studentId}|${idx}`);
   };
 
   // ---- ce que l'enseignant a gagné, présence par présence ------------------
-  const recordOn = (studentId: string, day: string) =>
-    recordsByStudent.get(studentId)?.find((a) => dayKeyOf(a.timestamp) === day);
+  /**
+   * Les présences de chaque élève rangées par jour — la première ligne du jour,
+   * et la première qui consomme la séance —, exactement ce que donnait un
+   * `find` sur sa liste triée, sans la relire pour chaque part.
+   */
+  const dayIndexOf = new Map<
+    string,
+    { first: Map<string, AttendanceRecord>; held: Map<string, AttendanceRecord> }
+  >();
+  const dayIndex = (studentId: string) => {
+    let index = dayIndexOf.get(studentId);
+    if (!index) {
+      index = { first: new Map(), held: new Map() };
+      for (const a of recordsByStudent.get(studentId) ?? []) {
+        const day = dayKeyOf(a.timestamp);
+        if (!index.first.has(day)) index.first.set(day, a);
+        if (consumesSeance(a) && !index.held.has(day)) index.held.set(day, a);
+      }
+      dayIndexOf.set(studentId, index);
+    }
+    return index;
+  };
+  const recordOn = (studentId: string, day: string) => dayIndex(studentId).first.get(day);
 
   const duesByMonth = new Map<number, TeacherDue[]>();
   const rosterIds = new Set(roster.map((st) => st.id));
@@ -583,13 +663,13 @@ function buildEmploi(db: Database, teacherId: string, session: ScheduleSession):
   };
   /** `studentId|jour` des séances qu'une ligne en base porte déjà. */
   const borne = new Set<string>();
-  for (const u of db.unpaidTeacher) {
-    if (u.teacherId !== teacherId || u.sessionId !== session.id) continue;
+  for (const u of teacherDuesOfSession(db, session.id)) {
+    if (u.teacherId !== teacherId) continue;
     // Un élève « école seule » SUR CET EMPLOI n'a rien à faire ici : il est
     // délibérément hors de la paie de cet enseignant, et une ligne à 0 DA le
     // remettrait sur sa fiche de paie sans rien lui rapporter. Les lignes déjà
     // écrites en base sont donc écartées comme les futures.
-    if (!rosterIds.has(u.studentId) && db.students.some((st) => st.id === u.studentId)) continue;
+    if (!rosterIds.has(u.studentId) && rowById(db.students, u.studentId)) continue;
     const day = dayKeyOf(u.date);
     /**
      * UN EMPLOI DU TEMPS OFFERT NE RAPPORTE RIEN À L'ENSEIGNANT — même pour les
@@ -623,9 +703,7 @@ function buildEmploi(db: Database, teacherId: string, session: ScheduleSession):
      * Une part DÉJÀ réglée reste, elle : l'argent a été versé, et le passé ne
      * se réécrit pas (même esprit que `teacherDueIsVoid`).
      */
-    const held = recordsByStudent
-      .get(u.studentId)
-      ?.find((a) => dayKeyOf(a.timestamp) === day && consumesSeance(a));
+    const held = dayIndex(u.studentId).held.get(day);
     if (!u.paid && !held) {
       borne.add(`${u.studentId}|${day}`);
       continue;
@@ -633,7 +711,7 @@ function buildEmploi(db: Database, teacherId: string, session: ScheduleSession):
     const rec = held ?? recordOn(u.studentId, day);
     const idx =
       (rec ? monthOfRecord.get(rec.id) : undefined) ?? currentIndexOf.get(u.studentId) ?? 0;
-    const student = db.students.find((s) => s.id === u.studentId);
+    const student = rowById(db.students, u.studentId);
     const due: TeacherDue = {
       id: u.id,
       studentId: u.studentId,
@@ -742,6 +820,7 @@ function buildEmploi(db: Database, teacherId: string, session: ScheduleSession):
         dates: [...(datesByMonth.get(i) ?? [])].sort(),
         index: i,
         currentIndex,
+        memo,
       }),
     );
   }
@@ -828,6 +907,7 @@ interface MonthInput {
   dates: string[];
   index: number;
   currentIndex: number;
+  memo: PayrollMemo;
 }
 
 /**
@@ -873,9 +953,7 @@ function buildMonth(db: Database, input: MonthInput): TeacherMonth {
     // siennes, l'enseignant n'a rien gagné sur lui.
     if (index < (input.startIndexOf.get(st.id) ?? 0)) continue;
 
-    const enrollment = sub
-      ? db.enrollments.find((e) => e.studentId === st.id && e.subscriptionId === sub.id)
-      : undefined;
+    const enrollment = sub ? studentEnrollmentFor(db, st.id, sub.id) : undefined;
     const discount = enrollment?.discount ?? (sub ? st.subscriptionDiscounts?.[sub.id] : undefined);
     // Son tarif à LUI : un « école seule » ne paie que la part de l'école, donc
     // son mois ne coûte pas le prix affiché de l'emploi du temps.
@@ -912,7 +990,7 @@ function buildMonth(db: Database, input: MonthInput): TeacherMonth {
     }
 
     row.previousDebt = cycles.slice(0, index).reduce((s, c) => s + Math.max(0, -c.balance), 0);
-    const summary = studentDebtSummary(db, st.id);
+    const summary = memoDebtSummary(db, input.memo, st.id);
     row.otherDebt = summary.soldRows
       .filter((r) => r.subscriptionId !== sub?.id)
       .reduce((s, r) => s + r.debt, 0);
@@ -928,7 +1006,7 @@ function buildMonth(db: Database, input: MonthInput): TeacherMonth {
     // Ce qu'il doit en tout, restes et frais d'inscription compris : la fiche
     // du guichet le lit, la paie de l'enseignant non.
     row.totalDebt = summary.total;
-    row.hasDebt = studentHasDebt(db, st.id);
+    row.hasDebt = memoHasDebt(db, input.memo, st.id);
 
     for (const d of duesByStudent.get(st.id) ?? []) {
       row.gross += d.amount;

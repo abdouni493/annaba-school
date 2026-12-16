@@ -75,10 +75,13 @@ export function TeacherMonthsModal({
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState<"emplois" | "unpaid">("emplois");
 
+  // Calculés seulement fenêtre OUVERTE : l'enseignant reste sélectionné après
+  // sa fermeture, et chaque présence pointée relançait sinon toute sa paie
+  // derrière l'écran des enseignants.
   const emplois = useMemo(
-    () => (teacher ? teacherEmplois(db, teacher.id) : []),
+    () => (teacher && open ? teacherEmplois(db, teacher.id) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [teacher, db.sessions, db.attendance, db.unpaidTeacher, db.payments, db.enrollments, db.students, db.subscriptions, db.independent],
+    [teacher, open, db.sessions, db.attendance, db.unpaidTeacher, db.payments, db.enrollments, db.students, db.subscriptions, db.independent],
   );
 
   const debtors = useMemo(() => unpaidStudents(emplois), [emplois]);

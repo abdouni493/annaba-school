@@ -1203,13 +1203,12 @@ export function seanceChargeOf(
   if (record.freePeriodId || record.preStart || (record.waivedAmount ?? 0) > 0) return 0;
   if (record.status !== "present" && record.status !== "late") return 0;
 
-  const stu = student ?? db.students.find((s) => s.id === record.studentId);
-  const tariff =
-    sub ?? db.subscriptions.find((x) => x.sessionId === record.sessionId);
+  const stu = student ?? rowById(db.students, record.studentId);
+  const tariff = sub ?? subscriptionOfSession(db, record.sessionId);
   if (!tariff || isFreeSub(stu, tariff.id)) return 0;
   const discount =
-    db.enrollments.find((e) => e.studentId === record.studentId && e.subscriptionId === tariff.id)
-      ?.discount ?? stu?.subscriptionDiscounts?.[tariff.id];
+    studentEnrollmentFor(db, record.studentId, tariff.id)?.discount ??
+    stu?.subscriptionDiscounts?.[tariff.id];
   return netPriceFor(studentListPrice(stu, tariff), discount);
 }
 
@@ -1253,7 +1252,7 @@ export function teacherSeanceRate(
   }
   // Sinon, le pourcentage inscrit sur sa fiche — « mensuel » et « par groupe »
   // ne touchent rien d'un pourcentage de ce que l'élève a payé.
-  const teacher = db.teachers.find((t) => t.id === session?.teacherId);
+  const teacher = rowById(db.teachers, session?.teacherId);
   if (!teacher || teacher.paymentType !== "percentage") return 0;
   const gross = positiveMoney((positiveMoney(base) * (teacher.percentage ?? 0)) / 100);
   return positiveMoney(gross - caseReductionCut(student, "teacher", gross, sub));
@@ -1278,15 +1277,15 @@ export function teacherSeanceDueOf(
   session?: ScheduleSession,
 ): number {
   if (!consumesSeance(record)) return 0;
-  const ses = session ?? db.sessions.find((s) => s.id === record.sessionId);
+  const ses = session ?? rowById(db.sessions, record.sessionId);
   if (!ses?.teacherId) return 0;
   // Portes ouvertes : l'école a pu décider que la séance ne paie personne.
   if (record.freePeriodId) {
-    const period = db.freePeriods.find((f) => f.id === record.freePeriodId);
+    const period = rowById(db.freePeriods, record.freePeriodId);
     if (period && !period.payTeachers) return 0;
   }
-  const stu = student ?? db.students.find((s) => s.id === record.studentId);
-  const tariff = sub ?? db.subscriptions.find((x) => x.sessionId === record.sessionId);
+  const stu = student ?? rowById(db.students, record.studentId);
+  const tariff = sub ?? subscriptionOfSession(db, record.sessionId);
   // La base du contrat au pourcentage : ce que la séance a coûté, ou ce
   // qu'elle aurait coûté si l'école ne l'avait pas offerte — il l'a enseignée.
   const base =
@@ -1311,9 +1310,9 @@ export function teacherSeanceDueOf(
  */
 export function teacherDueIsVoid(db: Database, due: UnpaidTeacherSession): boolean {
   if (due.paid) return false;
-  const student = db.students.find((s) => s.id === due.studentId);
+  const student = rowById(db.students, due.studentId);
   if (!student) return false;
-  const sub = db.subscriptions.find((x) => x.sessionId === due.sessionId);
+  const sub = subscriptionOfSession(db, due.sessionId);
   if (!sub) return false;
   return isFreeSub(student, sub.id) || isSchoolOnlySub(student, sub.id, due.teacherId);
 }
@@ -1426,6 +1425,98 @@ function rowsForStudent<T extends { studentId: string }>(rows: T[], studentId: s
     studentRowsIndex.set(rows, index);
   }
   return (index.get(studentId) ?? []) as T[];
+}
+
+/**
+ * LES LIGNES D'UNE TABLE RETROUVÉES PAR LEUR IDENTIFIANT, sans la relire.
+ *
+ * Même réponse que `rows.find((r) => r.id === id)` — la PREMIÈRE ligne qui
+ * porte cet identifiant —, mais l'écran de paie pose la question pour chaque
+ * présence de chaque élève : balayer la table des élèves à chaque fois rendait
+ * le calcul quadratique. L'index suit la règle des autres : il est attaché au
+ * tableau, et jeté dès que le magasin le remplace.
+ */
+const idIndex = new WeakMap<object, Map<string, unknown>>();
+export function rowById<T extends { id: string }>(
+  rows: T[],
+  id: string | undefined,
+): T | undefined {
+  if (id === undefined) return undefined;
+  let index = idIndex.get(rows) as Map<string, T> | undefined;
+  if (!index) {
+    index = new Map();
+    for (const row of rows) if (!index.has(row.id)) index.set(row.id, row);
+    idIndex.set(rows, index);
+  }
+  return index.get(id);
+}
+
+/** L'abonnement d'un emploi du temps — la même réponse que
+ *  `db.subscriptions.find((x) => x.sessionId === sessionId)`, indexée. */
+const subBySessionIndex = new WeakMap<Subscription[], Map<string, Subscription>>();
+export function subscriptionOfSession(
+  db: Database,
+  sessionId: string | undefined,
+): Subscription | undefined {
+  if (sessionId === undefined) return undefined;
+  let index = subBySessionIndex.get(db.subscriptions);
+  if (!index) {
+    index = new Map();
+    for (const sub of db.subscriptions) if (!index.has(sub.sessionId)) index.set(sub.sessionId, sub);
+    subBySessionIndex.set(db.subscriptions, index);
+  }
+  return index.get(sessionId);
+}
+
+/** Les élèves inscrits sur un abonnement, dans l'ordre de la table. */
+const studentsBySubIndex = new WeakMap<Student[], Map<string, Student[]>>();
+export function studentsOfSubscription(db: Database, subscriptionId: string): Student[] {
+  let index = studentsBySubIndex.get(db.students);
+  if (!index) {
+    index = new Map();
+    for (const st of db.students) {
+      for (const id of new Set(st.subscriptionIds)) {
+        const list = index.get(id);
+        if (list) list.push(st);
+        else index.set(id, [st]);
+      }
+    }
+    studentsBySubIndex.set(db.students, index);
+  }
+  return index.get(subscriptionId) ?? [];
+}
+
+/** Toutes les présences d'un emploi du temps, dans l'ordre de la table. */
+const attendanceBySessionIndex = new WeakMap<AttendanceRecord[], Map<string, AttendanceRecord[]>>();
+export function attendanceOfSession(db: Database, sessionId: string): AttendanceRecord[] {
+  let index = attendanceBySessionIndex.get(db.attendance);
+  if (!index) {
+    index = new Map();
+    for (const rec of db.attendance) {
+      const list = index.get(rec.sessionId);
+      if (list) list.push(rec);
+      else index.set(rec.sessionId, [rec]);
+    }
+    attendanceBySessionIndex.set(db.attendance, index);
+  }
+  return index.get(sessionId) ?? [];
+}
+
+/** Toutes les parts d'enseignant écrites sur un emploi du temps, dans l'ordre
+ *  de la table. */
+const unpaidBySessionIndex = new WeakMap<UnpaidTeacherSession[], Map<string, UnpaidTeacherSession[]>>();
+export function teacherDuesOfSession(db: Database, sessionId: string): UnpaidTeacherSession[] {
+  let index = unpaidBySessionIndex.get(db.unpaidTeacher);
+  if (!index) {
+    index = new Map();
+    for (const u of db.unpaidTeacher) {
+      const list = index.get(u.sessionId);
+      if (list) list.push(u);
+      else index.set(u.sessionId, [u]);
+    }
+    unpaidBySessionIndex.set(db.unpaidTeacher, index);
+  }
+  return index.get(sessionId) ?? [];
 }
 
 /**
@@ -1565,11 +1656,30 @@ export function groupSeanceDays(db: Database, sessionId: string): string[] {
 
 /** Le rang (0 = première séance) de la séance du groupe tenue ce jour-là. Un
  *  jour sans séance du groupe se range juste après celles qui le précèdent. */
+const seanceDayRank = new WeakMap<string[], Map<string, number>>();
 export function groupSeancePosition(db: Database, sessionId: string, iso: string): number {
   const days = groupSeanceDays(db, sessionId);
+  if (days.length === 0) return 0;
   const day = dayKeyOf(iso);
-  const at = days.indexOf(day);
-  return at >= 0 ? at : days.filter((d) => d < day).length;
+  // Le rang de chaque jour est indexé une fois par calendrier : la paie pose
+  // cette question pour chaque présence, et `indexOf` la rendait quadratique.
+  let rank = seanceDayRank.get(days);
+  if (!rank) {
+    rank = new Map(days.map((d, i) => [d, i]));
+    seanceDayRank.set(days, rank);
+  }
+  const at = rank.get(day);
+  if (at !== undefined) return at;
+  // Jour sans séance du groupe : le nombre de jours qui le précèdent (le
+  // calendrier est trié, une recherche dichotomique suffit).
+  let lo = 0;
+  let hi = days.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (days[mid] < day) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 /** Le mois (0 = M1) de l'emploi du temps auquel appartient une ligne. */
@@ -1621,9 +1731,27 @@ export interface MonthCycle {
 
 /** LOCAL YYYY-MM-DD of a stored timestamp — the store writes ISO/UTC, and an
  *  evening séance would land on the wrong day if the string were just sliced. */
+const dayKeyCache = new Map<string, string>();
 export function dayKeyOf(iso: string): string {
+  // Appelée des centaines de milliers de fois par les écrans de paie, sur les
+  // mêmes horodatages : chaque réponse est retenue (le fuseau du poste ne
+  // change pas en cours de session). `toLocaleDateString` passe par Intl et
+  // coûtait à lui seul la moitié du calcul de la paie.
+  const hit = dayKeyCache.get(iso);
+  if (hit !== undefined) return hit;
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? (iso || "").slice(0, 10) : d.toLocaleDateString("fr-CA");
+  let key: string;
+  if (Number.isNaN(d.getTime())) key = (iso || "").slice(0, 10);
+  else {
+    const y = d.getFullYear();
+    key =
+      y >= 1000 && y <= 9999
+        ? `${y}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+        : d.toLocaleDateString("fr-CA");
+  }
+  if (dayKeyCache.size >= 250_000) dayKeyCache.clear();
+  dayKeyCache.set(iso, key);
+  return key;
 }
 
 const dayOfIso = dayKeyOf;
@@ -1651,8 +1779,8 @@ export function enrollmentStart(
   studentId: string,
   subscriptionId: string,
 ): EnrollmentStart {
-  const size = cycleSizeOf(db.subscriptions.find((s) => s.id === subscriptionId));
-  const dates = db.students.find((s) => s.id === studentId)?.subscriptionDates?.[subscriptionId];
+  const size = cycleSizeOf(rowById(db.subscriptions, subscriptionId));
+  const dates = rowById(db.students, studentId)?.subscriptionDates?.[subscriptionId];
   const month = Math.max(0, monthOrder(dates?.joinMonthCode || "M1"));
   const slot = Math.max(0, Math.round(dates?.joinSlotIndex ?? 0));
   // A slot spilling past the pack simply belongs to the month after it.
@@ -1673,11 +1801,11 @@ export function enrollmentCycles(
   studentId: string,
   subscriptionId: string,
 ): MonthCycle[] {
-  const sub = db.subscriptions.find((s) => s.id === subscriptionId);
+  const sub = rowById(db.subscriptions, subscriptionId);
   const size = cycleSizeOf(sub);
   const records = sub ? cycleRecords(db, studentId, sub.sessionId) : [];
   const start = enrollmentStart(db, studentId, subscriptionId);
-  const student = db.students.find((s) => s.id === studentId);
+  const student = rowById(db.students, studentId);
 
   // Money is attributed to the month reception credited it to.
   const credits: Record<string, number> = {};
@@ -1870,9 +1998,9 @@ export function studentEnrollmentFor(
   studentId: string,
   subscriptionId: string,
 ): Enrollment | undefined {
-  return db.enrollments.find(
-    (e) => e.studentId === studentId && e.subscriptionId === subscriptionId,
-  );
+  // Même réponse que `find` sur toute la table : les lignes de l'élève sont
+  // gardées dans l'ordre de la table, la première qui convient l'emporte.
+  return rowsForStudent(db.enrollments, studentId).find((e) => e.subscriptionId === subscriptionId);
 }
 
 /**
@@ -1895,11 +2023,11 @@ export function studentEnrollmentFor(
  * tous les mois EST le solde de l'emploi, par construction.
  */
 export function soldFor(db: Database, studentId: string, subscriptionId: string): number {
-  const sub = db.subscriptions.find((s) => s.id === subscriptionId);
+  const sub = rowById(db.subscriptions, subscriptionId);
   // Un tarif introuvable (emploi effacé d'une vieille base) : il ne reste que
   // le compteur pour dire ce que l'élève avait dessus.
   if (!sub) return money(enrollmentBalance(studentEnrollmentFor(db, studentId, subscriptionId)));
-  const student = db.students.find((s) => s.id === studentId);
+  const student = rowById(db.students, studentId);
   let consumed = 0;
   // Une séance par jour : une ligne en double ne se paie pas deux fois (voir
   // `seanceRows`), exactement comme le mois ne la compte qu'une fois.
@@ -1945,7 +2073,7 @@ export function soldStatus(balance: number, unitPrice: number): SoldStatus {
  * y devait.
  */
 export function studentSoldDebt(db: Database, studentId: string): number {
-  const student = db.students.find((s) => s.id === studentId);
+  const student = rowById(db.students, studentId);
   if (!student) return 0;
   return studentSubscriptionHistory(db, student).reduce(
     (t, subId) => t + Math.max(0, -soldFor(db, studentId, subId)),
@@ -2027,7 +2155,7 @@ export function totalStudentDebt(db: Database): number {
 // ---- Debt split by month (each emploi counts its own M1, M2 …) --------------
 /** Payments that still carry an unpaid remainder. */
 export function studentUnpaidPayments(db: Database, studentId: string): Payment[] {
-  return db.payments.filter((p) => p.studentId === studentId && p.rest > 0);
+  return rowsForStudent(db.payments, studentId).filter((p) => p.rest > 0);
 }
 
 /**
@@ -2040,7 +2168,7 @@ export function studentSubscriptionHistory(db: Database, student: Student): stri
   const ids = new Set(student.subscriptionIds);
   for (const id of Object.keys(student.subscriptionDates ?? {})) ids.add(id);
   for (const e of rowsForStudent(db.enrollments, student.id)) ids.add(e.subscriptionId);
-  return [...ids].filter((id) => db.subscriptions.some((s) => s.id === id));
+  return [...ids].filter((id) => !!rowById(db.subscriptions, id));
 }
 
 /** The emplois he has LEFT — those in his history he no longer follows. */
@@ -2076,13 +2204,13 @@ export interface SoldDebtRow {
  * with the same code may well cover totally different dates.
  */
 export function studentSoldDebtRows(db: Database, studentId: string): SoldDebtRow[] {
-  const student = db.students.find((s) => s.id === studentId);
+  const student = rowById(db.students, studentId);
   if (!student) return [];
   const out: SoldDebtRow[] = [];
   // The emplois he LEFT are included: leaving a group never cancels what is
   // still owed on it, and the fiche must keep showing that money.
   for (const subId of studentSubscriptionHistory(db, student)) {
-    const sub = db.subscriptions.find((s) => s.id === subId);
+    const sub = rowById(db.subscriptions, subId);
     if (!sub) continue;
     for (const cycle of enrollmentCycles(db, studentId, subId)) {
       if (cycle.balance >= 0) continue;
@@ -2331,9 +2459,7 @@ export function studentDebtSummary(db: Database, studentId: string): StudentDebt
   const soldRows = studentSoldDebtRows(db, studentId);
   const soldDebt = soldRows.reduce((s, r) => s + r.debt, 0);
   const rests = studentUnpaidPayments(db, studentId).reduce((s, p) => s + p.rest, 0);
-  const registrationDue = positiveMoney(
-    db.students.find((s) => s.id === studentId)?.registrationDue ?? 0,
-  );
+  const registrationDue = positiveMoney(rowById(db.students, studentId)?.registrationDue ?? 0);
   return {
     soldRows,
     soldDebt,
@@ -2401,9 +2527,7 @@ export function studentEmploiDebt(
   const rests = money(
     unpaid.filter((p) => mineRest(p.subscriptionId)).reduce((s, p) => s + p.rest, 0),
   );
-  const registrationDue = positiveMoney(
-    db.students.find((s) => s.id === studentId)?.registrationDue ?? 0,
-  );
+  const registrationDue = positiveMoney(rowById(db.students, studentId)?.registrationDue ?? 0);
 
   const openCharges = studentOpenCharges(db, studentId);
   const mine = openCharges.filter((c) => mineRest(c.subscriptionId));
@@ -2619,7 +2743,7 @@ export function teacherUnpaidTotal(db: Database, teacherId: string): number {
  *  séances until the debt is cleared. */
 export function studentHasDebt(db: Database, studentId: string): boolean {
   if (studentDebt(db, studentId) > 0) return true;
-  return (db.students.find((s) => s.id === studentId)?.registrationDue ?? 0) > 0;
+  return (rowById(db.students, studentId)?.registrationDue ?? 0) > 0;
 }
 
 /** Teacher dues that are actually payable now — the student behind them has NO

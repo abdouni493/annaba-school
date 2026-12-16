@@ -2,8 +2,6 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { LoadMoreSentinel } from "@/components/ui/LoadMoreSentinel";
-
-const TEACHER_WINDOW = 100;
 import { useData, uid } from "@/lib/store/data";
 import {
   accountIdForEntity,
@@ -48,7 +46,8 @@ import {
 import { PayBoardView } from "@/components/teachers/PayBoardView";
 import { buildTeacherMonthPayslip } from "@/lib/reports/teacherMonthPayslip";
 import { TeacherMonthsModal } from "@/components/teachers/TeacherMonthsModal";
-import { teacherDueRows, teacherEmplois, unpaidStudents } from "@/lib/teacherMonths";
+import { teacherDueRows } from "@/lib/teacherMonths";
+import { useTeacherPayroll } from "@/lib/teacherPayrollSummary";
 import {
   cycleSizeOf,
   groupSeanceTotals,
@@ -67,8 +66,12 @@ import {
   todayIso,
 } from "@/lib/helpers";
 import { useSettings } from "@/lib/store/settings";
+import { useSession } from "@/lib/store/session";
 
 import { useCan } from "@/lib/usePermissions";
+
+/** Cartes d'enseignants peintes par lot ; la suite arrive au défilement. */
+const TEACHER_WINDOW = 100;
 
 /**
  * LES SCOLARITÉS D'ENFANTS D'UN RÈGLEMENT, en pastilles — avec leur cours.
@@ -261,46 +264,6 @@ export function TeachersPage() {
   const [isPassagerCreateOpen, setIsPassagerCreateOpen] = useState(false);
 
   /**
-   * Ce que la fiche de chaque enseignant affiche : ses mois d'emploi du temps,
-   * ce qui lui est réellement payable et ce qui reste retenu parce qu'un élève
-   * n'a pas payé. Mémoïsé une fois pour toute la grille — chaque carte lisait
-   * l'historique complet à chaque rendu.
-   */
-  const payroll = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        payable: number;
-        withheld: number;
-        closed: number;
-        running: number;
-        debtors: number;
-        /** présences encore dues — celles reconstituées comprises */
-        dues: number;
-      }
-    >();
-    for (const t of teachers) {
-      const emplois = teacherEmplois(db, t.id);
-      map.set(t.id, {
-        payable: emplois.reduce((s, e) => s + e.payable, 0),
-        withheld: emplois.reduce((s, e) => s + e.withheld, 0),
-        closed: emplois.reduce(
-          (s, e) => s + e.months.filter((m) => m.state === "done" && m.payable > 0).length,
-          0,
-        ),
-        running: emplois.length,
-        debtors: unpaidStudents(emplois).length,
-        dues: emplois.reduce(
-          (s, e) => s + e.months.reduce((n, m) => n + m.dues.filter((d) => !d.paid).length, 0),
-          0,
-        ),
-      });
-    }
-    return map;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [teachers, sessions, subscriptions, students, attendance, unpaidTeacher, payments, db.enrollments, independent]);
-
-  /**
    * LES ENSEIGNANTS, DU DERNIER ARRIVÉ AU PLUS ANCIEN.
    *
    * La fiche créée aujourd'hui doit être la première lue : c'est celle qu'on
@@ -321,6 +284,63 @@ export function TeachersPage() {
       return (rank.get(b.id) ?? 0) - (rank.get(a.id) ?? 0);
     });
   }, [teachers]);
+
+  /**
+   * Ce que la carte de chaque enseignant affiche de sa paie : mois clos à
+   * régler, présences dues, part retenue, montant payable. C'est le calcul
+   * complet de la paie, enseignant par enseignant — il se fait en arrière-plan
+   * (voir `useTeacherPayroll`) : la grille s'affiche aussitôt, les chiffres
+   * arrivent dans l'ordre de la grille, et restent en mémoire tant que les
+   * données ne changent pas.
+   */
+  const orderedTeacherIds = useMemo(() => orderedTeachers.map((t) => t.id), [orderedTeachers]);
+  const accountId = useSession((s) => s.user?.id ?? null);
+  const { summaries: payroll, updating: payrollUpdating } = useTeacherPayroll(
+    db,
+    orderedTeacherIds,
+    accountId,
+  );
+
+  /**
+   * Les acomptes, dépenses, absences et règlements de chaque enseignant, lus
+   * en UNE passe pour toute la grille — chaque carte relisait ces tables
+   * entières, plusieurs fois.
+   */
+  const cardFigures = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        lastAcompte: number;
+        absences: number;
+        absenceCost: number;
+        paidTotal: number;
+        unpaidExpenses: number;
+        unpaidAcomptes: number;
+      }
+    >();
+    const of = (teacherId: string) => {
+      let row = map.get(teacherId);
+      if (!row) {
+        row = { lastAcompte: 0, absences: 0, absenceCost: 0, paidTotal: 0, unpaidExpenses: 0, unpaidAcomptes: 0 };
+        map.set(teacherId, row);
+      }
+      return row;
+    };
+    for (const a of acomptes) {
+      const row = of(a.teacherId);
+      row.lastAcompte = a.amount ?? 0;
+      if (!a.paid) row.unpaidAcomptes += a.amount;
+    }
+    for (const e of teacherExpenses) if (!e.paid) of(e.teacherId).unpaidExpenses += e.amount;
+    for (const a of absences) {
+      const row = of(a.teacherId);
+      row.absences += 1;
+      row.absenceCost += a.cost;
+    }
+    for (const p of teacherPayments) of(p.teacherId).paidTotal += p.amount;
+    return map;
+  }, [acomptes, teacherExpenses, absences, teacherPayments]);
+
   const shownTeachers = useMemo(() => {
     const q = teacherSearch.trim().toLowerCase();
     return orderedTeachers.filter((t) => {
@@ -342,10 +362,6 @@ export function TeachersPage() {
 
   const getTeacherExpenses = (tid: string) =>
     teacherExpenses.filter((e) => e.teacherId === tid);
-
-  /** Dépenses not yet taken off a settlement. */
-  const getUnpaidExpenses = (tid: string) =>
-    teacherExpenses.filter((e) => e.teacherId === tid && !e.paid);
 
   const getTeacherAbsences = (tid: string) => {
     return absences.filter((a) => a.teacherId === tid);
@@ -857,11 +873,16 @@ export function TeachersPage() {
    * « Séances » en comptait donc moins que le mois, et le rapport imprimé
    * annonçait un total plus bas que le règlement. Les deux lisent désormais la
    * liste des écrans de paie.
+   *
+   * Calculées seulement quand un écran qui les montre est ouvert (sa fiche ou
+   * l'impression du rapport) : choisir « Payer » ou « Mois » sur une carte ne
+   * doit pas relancer ce calcul derrière la fenêtre.
    */
+  const duesShown = isDetailsOpen || isPrintOpen;
   const selectedDues = useMemo(
-    () => (selectedTeacher ? teacherDueRows(db, selectedTeacher.id) : []),
+    () => (selectedTeacher && duesShown ? teacherDueRows(db, selectedTeacher.id) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [selectedTeacher?.id, sessions, subscriptions, students, attendance, unpaidTeacher, payments, db.enrollments, independent],
+    [selectedTeacher?.id, duesShown, sessions, subscriptions, students, attendance, unpaidTeacher, payments, db.enrollments, independent],
   );
 
   const handlePrintTeacherReport = () => {
@@ -999,19 +1020,23 @@ export function TeachersPage() {
         </div>
       </div>
 
+      {/* Les chiffres de paie se calculent en arrière-plan : on le dit, plutôt
+          que de laisser croire que ceux affichés sont déjà à jour. */}
+      {payrollUpdating && shownTeachers.length > 0 && (
+        <div className="-mt-3 mb-3 flex items-center gap-1.5 text-[10px] text-muted" role="status">
+          <span className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse" />
+          Mise à jour des chiffres de paie…
+        </div>
+      )}
+
       {/* Grid of teachers (painted in batches, more load on scroll) */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {shownTeachers
           .slice(0, teacherVisible)
           .map((t) => {
-          const pay = payroll.get(t.id) ?? {
-            payable: 0,
-            withheld: 0,
-            closed: 0,
-            running: 0,
-            debtors: 0,
-            dues: 0,
-          };
+          // Absent le temps que la paie de cet enseignant se calcule.
+          const pay = payroll.get(t.id);
+          const figures = cardFigures.get(t.id);
 
           return (
             <Card
@@ -1184,12 +1209,12 @@ export function TeachersPage() {
                       <div className="grid grid-cols-2 gap-2 text-[11px]">
                         <div className="bg-canvas/20 border border-line/50 p-2 rounded-xl flex flex-col justify-between">
                           <span className="text-muted block text-[9px] uppercase">Mois clos à régler</span>
-                          <strong className="text-warning mt-0.5">{pay.closed}</strong>
+                          <strong className="text-warning mt-0.5">{pay ? pay.closed : "…"}</strong>
                         </div>
                         <div className="bg-canvas/20 border border-line/50 p-2 rounded-xl flex flex-col justify-between">
                           <span className="text-muted block text-[9px] uppercase">Total déjà versé</span>
                           <strong className="text-success mt-0.5">
-                            {teacherPayments.filter((p) => p.teacherId === t.id).reduce((s, p) => s + p.amount, 0)} DA
+                            {figures?.paidTotal ?? 0} DA
                           </strong>
                         </div>
                       </div>
@@ -1197,12 +1222,12 @@ export function TeachersPage() {
                       <div className="grid grid-cols-2 gap-2 text-[11px]">
                         <div className="bg-canvas/20 border border-line/50 p-2 rounded-xl flex flex-col justify-between">
                           <span className="text-muted block text-[9px] uppercase">Dernier acompte</span>
-                          <strong className="text-ink mt-0.5">{getTeacherAcomptes(t.id).slice(-1)[0]?.amount ?? 0} DA</strong>
+                          <strong className="text-ink mt-0.5">{figures?.lastAcompte ?? 0} DA</strong>
                         </div>
                         <div className="bg-canvas/20 border border-line/50 p-2 rounded-xl flex flex-col justify-between">
                           <span className="text-muted block text-[9px] uppercase">Absences (Coût)</span>
                           <strong className="text-danger mt-0.5">
-                            {getTeacherAbsences(t.id).length} ({getTeacherAbsences(t.id).reduce((s, a) => s + a.cost, 0)} DA)
+                            {figures?.absences ?? 0} ({figures?.absenceCost ?? 0} DA)
                           </strong>
                         </div>
                       </div>
@@ -1213,9 +1238,22 @@ export function TeachersPage() {
                 {/* What the next settlement will look like: what his séances
                     still owe him, and what will be taken off it. */}
                 {(() => {
+                  if (!pay) {
+                    return (
+                      <div className="border-t border-line/60 pt-3 mt-4 flex items-center gap-1.5 text-[10px] text-muted">
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            payrollUpdating ? "bg-muted/60 animate-pulse" : "bg-danger"
+                          }`}
+                        />
+                        {payrollUpdating
+                          ? "Calcul de la paie…"
+                          : "Paie illisible — ouvrez « Mois & emplois du temps »."}
+                      </div>
+                    );
+                  }
                   const pendingDeductions =
-                    getUnpaidExpenses(t.id).reduce((sum, e) => sum + e.amount, 0) +
-                    getUnpaidAcomptes(t.id).reduce((sum, a) => sum + a.amount, 0);
+                    (figures?.unpaidExpenses ?? 0) + (figures?.unpaidAcomptes ?? 0);
                   const owing = pay.payable > 0 || pay.withheld > 0;
                   return (
                     <div className="border-t border-line/60 pt-3 mt-4 flex flex-wrap items-center justify-between gap-2">
@@ -1415,7 +1453,7 @@ export function TeachersPage() {
 
       {/* Details Modal */}
       <Modal open={isDetailsOpen} onClose={() => setIsDetailsOpen(false)} title="Détails de l'Enseignant" wide>
-        {selectedTeacher && (
+        {isDetailsOpen && selectedTeacher && (
           <div className="space-y-5">
             {/* CE QU'ON LUI DOIT ENCORE SUR LES SÉANCES LIBRES SOLO.
                 Elles ne passent par aucun écran de paie : c'est ici, en haut de

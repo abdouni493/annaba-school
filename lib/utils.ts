@@ -40,10 +40,7 @@ export function positiveMoney(amount: number): number {
 export function formatDA(amount: number, locale: string = "fr"): string {
   const value = money(amount);
   const digits = Number.isInteger(value) ? 0 : 2;
-  const formatted = new Intl.NumberFormat(locale === "ar" ? "ar-DZ" : "fr-DZ", {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  }).format(Math.abs(value));
+  const formatted = numberFormat(locale, digits).format(Math.abs(value));
   return value < 0 ? `-${formatted} DA` : `${formatted} DA`;
 }
 
@@ -51,10 +48,27 @@ export function formatDA(amount: number, locale: string = "fr"): string {
 export function formatAmount(amount: number, locale: string = "fr"): string {
   const value = money(amount);
   const digits = Number.isInteger(value) ? 0 : 2;
-  return new Intl.NumberFormat(locale === "ar" ? "ar-DZ" : "fr-DZ", {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  }).format(value);
+  return numberFormat(locale, digits).format(value);
+}
+
+/**
+ * Les formateurs de montants, construits UNE fois. `new Intl.NumberFormat`
+ * coûte cher, et `formatDA` est appelé pour chaque montant affiché — des
+ * milliers de fois sur une grille d'enseignants ou d'élèves.
+ */
+const numberFormats = new Map<string, Intl.NumberFormat>();
+function numberFormat(locale: string, digits: number): Intl.NumberFormat {
+  const tag = locale === "ar" ? "ar-DZ" : "fr-DZ";
+  const key = `${tag}|${digits}`;
+  let format = numberFormats.get(key);
+  if (!format) {
+    format = new Intl.NumberFormat(tag, {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    });
+    numberFormats.set(key, format);
+  }
+  return format;
 }
 
 import type { Day } from "@/lib/types";
