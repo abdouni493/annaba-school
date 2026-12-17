@@ -240,6 +240,25 @@ describe("un élève qui n'a pas payé retient la part de l'enseignant", () => {
   });
 });
 
+describe("une dette sur un mois passé ne retient pas un mois payé", () => {
+  it("M1 resté court, M2 payé en entier : la part du M2 est réglable", async () => {
+    const sub = board(4);
+    const days = scheduledDays(6);
+    // M1 : 4 séances, 3 seulement payées — la dette reste sur le M1.
+    await useData.getState().addSold({ studentId: STU, subscriptionId: SUB, amount: sub.pricePerSession * 3, monthCode: "M1" });
+    // M2 : ses 2 séances payées sur le M2.
+    await useData.getState().addSold({ studentId: STU, subscriptionId: SUB, amount: sub.pricePerSession * 2, monthCode: "M2" });
+    for (const day of days) await attend(day);
+
+    const e = emploi();
+    const m2 = e.months[1];
+    // Le M2, « Payé » au guichet, n'est pas retenu.
+    expect(m2.students.find((s) => s.studentId === STU)!.status).toBe("paid");
+    expect(m2.withheld).toBe(0);
+    expect(m2.payable).toBe(2 * sub.teacherPerSeance!);
+  });
+});
+
 describe("régler un mois ne touche pas le suivant", () => {
   it("le règlement solde exactement les présences du mois coché", async () => {
     const sub = board(4);

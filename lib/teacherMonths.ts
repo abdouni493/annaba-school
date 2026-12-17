@@ -604,21 +604,38 @@ function buildEmploi(
     // plus : l'argent paie les séances dans l'ordre où elles ont été tenues.
     let short = false;
     for (let idx = 0; idx <= Math.max(lastMonth, cycles.length - 1, 0); idx++) {
+      /**
+       * LA BOURSE DU MOIS, AUSSI — exactement celle du guichet.
+       *
+       * Au guichet, une dette RESTE SUR SON MOIS (`enrollmentCycles`) : un M2
+       * resté court de 450 DA n'empêche pas le M3 d'être « Payé » quand la
+       * famille a versé son M3. La bourse unique, elle, restait `short` dès le
+       * M2 et retenait tout le M3 — l'écran affichait « Payé », reste dû « — »,
+       * et pourtant un cadenas sur la part, levé seulement par un « Encaisser ».
+       * Une séance est donc payée si la bourse de l'emploi la couvre OU si
+       * l'argent de SON mois (report compris) la couvre, dans l'ordre.
+       */
+      const cycle = cycles[idx];
+      let monthPurse = cycle ? money((cycle.carriedIn ?? 0) + (cycle.credited ?? 0)) : 0;
+      let monthShort = false;
+      let monthAllPaid = true;
       for (const rec of byMonth.get(idx) ?? []) {
-        // Ce que la séance coûte VRAIMENT à l'élève — une séance suivie mais
-        // enregistrée sans prix est reprise au tarif du jour, exactement comme
-        // la feuille de présence l'affiche. Sans cela, une séance à 0 DA se
-        // serait « payée » toute seule et aurait débloqué une part que l'élève
-        // doit pourtant encore.
+        // Ce que la séance coûte VRAIMENT à l'élève (une séance à 0 DA ne se
+        // « paie » pas toute seule) ; un centime de tolérance sur les arrondis.
         const cost = seanceChargeOf(db, rec, st, sub);
-        // Une tolérance d'un centime : la part d'un mois divisé en trois ne
-        // tombe pas juste, et un solde à 0,004 près est un solde réglé.
+        let paid = false;
         if (!short && cost <= purse + 0.01) {
           purse = money(purse - cost);
-          paidRecords.add(rec.id);
+          paid = true;
         } else short = true;
+        if (!monthShort && cost <= monthPurse + 0.01) {
+          monthPurse = money(monthPurse - cost);
+          paid = true;
+        } else monthShort = true;
+        if (paid) paidRecords.add(rec.id);
+        else monthAllPaid = false;
       }
-      if (!short) paidMonths.add(`${st.id}|${idx}`);
+      if (!short || monthAllPaid) paidMonths.add(`${st.id}|${idx}`);
     }
   }
 
