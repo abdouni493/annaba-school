@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { useData } from "@/lib/store/data";
 import { buildSeed } from "@/tests/fixtures/seed";
-import { cycleSlotGrid, soldFor } from "@/lib/helpers";
+import { currentCycleCode, cycleSlotGrid, enrollmentCycles, soldFor } from "@/lib/helpers";
+import { teacherEmplois } from "@/lib/teacherMonths";
 
 /**
  * DEUX SÉANCES ANNULÉES D'AFFILÉE.
@@ -81,6 +82,32 @@ describe("séances annulées d'affilée", () => {
     await mark(days[2], "present");
 
     const grid = cycleSlotGrid(useData.getState(), A, SUB, "M1");
-    expect(grid.map((r) => r?.status ?? null)).toEqual(["present", "cancelled", "cancelled", null]);
+    // Chaque annulée occupe la case de son jour : l'ordre reste celui du calendrier.
+    expect(grid.map((r) => r?.status ?? null)).toEqual(["cancelled", "cancelled", "present", null]);
+  });
+
+  it("annuler les séances restantes clôt le mois, et la séance suivante ouvre le M2", async () => {
+    const days = seanceDays(5);
+    await useData.getState().addSold({ studentId: A, subscriptionId: SUB, amount: 4000, monthCode: "M1" });
+    await mark(days[0], "present");
+    await mark(days[1], "present");
+    await mark(days[2], "cancelled");
+    await mark(days[3], "cancelled");
+
+    const db = useData.getState();
+    expect(currentCycleCode(db, A, SUB)).toBe("M2");
+    const m1 = enrollmentCycles(db, A, SUB)[0];
+    expect(m1.complete).toBe(true);
+    // Les deux séances annulées ne coûtent rien : 2 000 DA passent au M2.
+    expect(m1.carriedOut).toBe(2000);
+
+    const session = db.sessions.find((s) => s.id === SES)!;
+    const emploi = teacherEmplois(db, session.teacherId).find((e) => e.sessionId === SES)!;
+    expect(emploi.months[0].held).toBe(4);
+    expect(emploi.months[0].state).toBe("done");
+
+    await mark(days[4], "present");
+    const grid2 = cycleSlotGrid(useData.getState(), A, SUB, "M2");
+    expect(grid2[0]?.status).toBe("present");
   });
 });

@@ -1634,8 +1634,16 @@ export function cycleRecords(
  * arrière, et la feuille du M1 s'ouvrait sur une colonne S21 que l'emploi du
  * temps n'avait jamais prévue.
  *
- * Une séance ANNULÉE (ou une ligne d'un élève venu en remplacement) ne fait
- * pas une séance du groupe.
+ * Une ligne d'un élève venu en remplacement ne fait pas une séance du groupe.
+ *
+ * UNE SÉANCE ANNULÉE POUR LE GROUPE, ELLE, OCCUPE SA CASE DU MOIS.
+ *
+ * La feuille de présence l'affiche déjà en S3, S4… : la réception qui annule
+ * les séances restantes d'un mois clôt ce mois. Le calendrier les ignorait, et
+ * le mois restait « 2/4 · En cours » pour toujours — la séance suivante
+ * retombait même dans ce mois-là. Elle ne coûte toujours rien à l'élève ni ne
+ * rapporte rien à l'enseignant (le solde non consommé passe au mois suivant) :
+ * elle fait simplement avancer le mois.
  */
 const seanceDayIndex = new WeakMap<AttendanceRecord[], Map<string, string[]>>();
 export function groupSeanceDays(db: Database, sessionId: string): string[] {
@@ -1643,7 +1651,8 @@ export function groupSeanceDays(db: Database, sessionId: string): string[] {
   if (!bySession) {
     const sets = new Map<string, Set<string>>();
     for (const rec of db.attendance) {
-      if (rec.substituteGroup || !consumesSeance(rec)) continue;
+      if (rec.substituteGroup) continue;
+      if (!consumesSeance(rec) && rec.status !== "cancelled") continue;
       const set = sets.get(rec.sessionId);
       if (set) set.add(dayKeyOf(rec.timestamp));
       else sets.set(rec.sessionId, new Set([dayKeyOf(rec.timestamp)]));

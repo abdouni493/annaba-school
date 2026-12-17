@@ -51,6 +51,7 @@ import {
   enrollmentCycles,
   enrollmentStart,
   groupMonthDone,
+  groupSeanceDays,
   recordMonthIndex,
   formatDays,
   isFreeSub,
@@ -1063,7 +1064,10 @@ function buildMonth(db: Database, input: MonthInput): TeacherMonth {
     const cycle = input.cyclesOf.get(st.studentId)?.[index];
     if (cycle && cycle.done > 0) held = Math.max(held, cycle.lead + cycle.done);
   }
-  held = Math.min(size, held || dates.length);
+  // Les séances annulées pour le groupe occupent leur case : un mois dont les
+  // séances restantes ont été annulées est tenu en entier.
+  const groupDays = groupSeanceDays(db, session.id).slice(index * size, (index + 1) * size).length;
+  held = Math.min(size, Math.max(held || dates.length, groupDays));
   // Le mois est CLOS quand son pack de séances a été tenu. Tout le groupe l'a
   // terminé, ou bien l'emploi a bien donné ses `size` séances et au moins un
   // élève est allé au bout : un élève inscrit en retard ne fige pas la paie —

@@ -595,7 +595,7 @@ export function PresenceSheet({
    * « Tout présent » et « Séance annulée pour tous » écrivent la même chose sur
    * toute la liste, avec deux différences de fond : une présence consomme une
    * séance et débite le solde, une séance ANNULÉE ne coûte rien à personne — ni
-   * séance, ni argent, ni part enseignant — et n'avance pas le mois du groupe.
+   * séance, ni argent, ni part enseignant — mais occupe sa case du mois.
    *
    * Une annulation, elle, RÉÉCRIT un pointage déjà saisi : la séance n'a pas eu
    * lieu, donc la présence notée par erreur doit être reprise (et le solde
@@ -2507,8 +2507,9 @@ function MarkAllModal({
             <>
               La séance du {formatDateFr(date)} sera marquée{" "}
               <strong className="text-primary">annulée</strong> pour tous les élèves cochés :
-              aucune séance consommée, aucun solde débité, aucune part enseignant due, et le mois du
-              groupe n&apos;avance pas. Un pointage déjà saisi ce jour-là est{" "}
+              aucune séance consommée, aucun solde débité, aucune part enseignant due. La séance
+              occupe sa case du mois : annuler les séances restantes clôt le mois, et ce que
+              l&apos;élève avait versé pour elles passe au mois suivant. Un pointage déjà saisi ce jour-là est{" "}
               <strong className="text-ink">repris</strong> et le solde rendu.
             </>
           ) : (
